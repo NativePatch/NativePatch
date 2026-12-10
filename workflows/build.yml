@@ -1,0 +1,140 @@
+name: Build NativePatch
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BUILD_CONFIG: Release
+  PLATFORM: x64
+
+jobs:
+  build-overlay-dll:
+    name: Build nativepatch_gui.dll
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build nativepatch_gui.dll
+        working-directory: ./nativepatch_gui
+        run: |
+          .\build.ps1
+
+      - name: Upload nativepatch_gui.dll
+        uses: actions/upload-artifact@v4
+        with:
+          name: nativepatch_gui.dll
+          path: nativepatch_gui/bin/x64/Release/nativepatch_gui.dll
+          retention-days: 30
+
+  build-loader-exe:
+    name: Build NativePatch.exe
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    needs: build-overlay-dll
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download nativepatch_gui.dll
+        uses: actions/download-artifact@v4
+        with:
+          name: nativepatch_gui.dll
+          path: ./nativepatch_loader
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build NativePatch.exe
+        working-directory: ./nativepatch_loader
+        run: |
+          .\build.ps1
+
+      - name: Upload NativePatch.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: NativePatch.exe
+          path: nativepatch_loader/bin/x64/Release/NativePatch.exe
+          retention-days: 30
+
+  build-patched-dll:
+    name: Verify nativepatch_8mods.dll
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify patched DLL exists
+        run: |
+          $dll = "nativepatch_8mods.dll"
+          if (Test-Path $dll) {
+            $bytes = [System.IO.File]::ReadAllBytes($dll)
+            $sha = [System.Security.Cryptography.SHA256]::Create().ComputeHash($bytes)
+            $shaStr = [BitConverter]::ToString($sha) -replace '-',''
+            Write-Host "nativepatch_8mods.dll found: $($bytes.Length) bytes"
+            Write-Host "SHA256: $shaStr"
+          } else {
+            Write-Error "nativepatch_8mods.dll NOT FOUND in repo root"
+            exit 1
+          }
+
+      - name: Upload nativepatch_8mods.dll
+        uses: actions/upload-artifact@v4
+        with:
+          name: nativepatch_8mods.dll
+          path: nativepatch_8mods.dll
+          retention-days: 30
+
+  release:
+    name: Create Release (on tag)
+    runs-on: windows-latest
+    needs: [build-overlay-dll, build-loader-exe, build-patched-dll]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: ./artifacts
+          pattern: nativepatch_8mods.dll
+          merge-multiple: false
+      - name: Download NativePatch.exe
+        uses: actions/download-artifact@v4
+        with:
+          path: ./artifacts
+          pattern: NativePatch.exe
+          merge-multiple: false
+      - name: Download nativepatch_gui.dll
+        uses: actions/download-artifact@v4
+        with:
+          path: ./artifacts
+          pattern: nativepatch_gui.dll
+          merge-multiple: false
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/nativepatch_8mods.dll/nativepatch_8mods.dll
+            artifacts/NativePatch.exe/NativePatch.exe
+            artifacts/nativepatch_gui.dll/nativepatch_gui.dll
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
